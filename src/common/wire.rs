@@ -152,6 +152,8 @@ pub(crate) mod claim_names {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use serde::Deserialize;
 
     use crate::common::Claims;
@@ -168,6 +170,9 @@ mod tests {
 
     #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
     struct B64UrlVec(#[serde(with = "b64url_vec")] Vec<u8>);
+
+    #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+    struct ClaimNames(#[serde(with = "claim_names")] BTreeSet<String>);
 
     fn claims() -> Claims {
         Claims::builder()
@@ -237,5 +242,58 @@ mod tests {
             ciborium::from_reader::<B64UrlVec, _>([0x80_u8].as_slice())
                 .unwrap_err();
         assert!(cbor_err.to_string().contains("a byte string"));
+    }
+
+    #[test]
+    fn claim_names_round_trip() {
+        let original = ClaimNames(BTreeSet::from([
+            "iss".into(),
+            "sub".into(),
+            "aud".into(),
+            "iat".into(),
+            "exp".into(),
+        ]));
+
+        // Human-readable (JSON): serialised as a comma-separated
+        // percent-encoded string
+        let json =
+            serde_json::to_string(&original).expect("valid names serialise");
+        let json_reconstructed: ClaimNames = serde_json::from_str(&json)
+            .expect("valid escaped string deserialises");
+        assert_eq!(original, json_reconstructed);
+
+        // Non-human-readable (CBOR): serialised as an array of text strings
+        let mut cbor = Vec::new();
+
+        ciborium::into_writer(&original, &mut cbor)
+            .expect("valid names serialise");
+        let cbor_value: ciborium::Value =
+            ciborium::from_reader(cbor.as_slice()).expect("valid CBOR");
+        assert_eq!(
+            cbor_value,
+            ciborium::Value::Array(
+                original
+                    .0
+                    .iter()
+                    .cloned()
+                    .map(ciborium::Value::Text)
+                    .collect()
+            )
+        );
+
+        let cbor_reconstructed: ClaimNames =
+            ciborium::from_reader(cbor.as_slice())
+                .expect("valid CBOR array deserialises");
+        assert_eq!(original, cbor_reconstructed);
+    }
+
+    #[test]
+    fn claim_names_rejects_non_utf8() {
+        // %FF decodes to a byte that is never valid in UTF-8
+        let mut deserializer = serde_json::Deserializer::from_str(r#""%FF""#);
+
+        let err = claim_names::deserialize(&mut deserializer).unwrap_err();
+
+        assert!(err.to_string().contains("invalid claim name escape"));
     }
 }
