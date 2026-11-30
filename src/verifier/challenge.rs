@@ -215,14 +215,8 @@ impl TryFrom<ChallengeWire> for Challenge {
             Params::new(value.m_cost, value.t_cost, value.e_cost, value.n_cost)
                 .map_err(Self::Error::Params)?;
 
-        let auth_tag = if value.auth_tag.is_empty() {
-            None
-        } else {
-            Some(
-                <[u8; 16]>::try_from(value.auth_tag.as_slice())
-                    .map_err(|_| Self::Error::AuthTag)?,
-            )
-        };
+        let auth_tag = <[u8; 16]>::try_from(value.auth_tag.as_slice())
+            .map_err(|_| Self::Error::AuthTag)?;
 
         Ok(Challenge {
             id: value.id,
@@ -230,7 +224,7 @@ impl TryFrom<ChallengeWire> for Challenge {
             nonce: value.nonce.clone(),
             required_claims,
             params,
-            auth_tag,
+            auth_tag: Some(auth_tag),
         })
     }
 }
@@ -431,8 +425,32 @@ mod tests {
     }
 
     #[test]
+    fn to_uri_rejects_unauthenticated() {
+        let unauthenticated = challenge(Ulid::generate(), Params::default());
+        let auth = Authority::from_static("example.com:3000");
+        let result = unauthenticated.to_uri(auth);
+        assert!(matches!(result.err(), Some(Error::Unauthenticated)));
+    }
+
+    #[test]
+    fn from_uri_rejects_wrong_scheme() {
+        let uri = "https://example.com:3000/?expires_at=1786558105"
+            .parse::<Uri>()
+            .expect("valid URI");
+        let result = Challenge::from_uri(&uri);
+        assert!(matches!(result.err(), Some(Error::UriParse)));
+    }
+
+    #[test]
+    fn from_uri_rejects_missing_query() {
+        let uri = "pbcp://example.com:3000".parse::<Uri>().expect("valid URI");
+        let result = Challenge::from_uri(&uri);
+        assert!(matches!(result.err(), Some(Error::UriParse)));
+    }
+
+    #[test]
     fn from_uri_rejects_missing_field() {
-        let uri = parse_uri("challenge", "start=1");
+        let uri = parse_uri("example.com:3000", "expires_at=1786558105");
         let result = Challenge::from_uri(&uri);
         assert!(matches!(result.err(), Some(Error::QueryString(_))));
     }
@@ -441,7 +459,7 @@ mod tests {
     fn from_uri_rejects_invalid_params() {
         let default_params = Params::default();
         let uri = parse_uri(
-            "challenge",
+            "example.com:3000",
             &challenge_query(
                 1, // m_cost of 1 is too low
                 default_params.t_cost(),
@@ -468,6 +486,13 @@ mod tests {
         let reconstructed = Challenge::from_bytes(&bytes)
             .expect("valid CBOR bytes parse to Challenge");
         assert_eq!(original, reconstructed);
+    }
+
+    #[test]
+    fn to_bytes_rejects_unauthenticated() {
+        let unauthenticated = challenge(Ulid::generate(), Params::default());
+        let result = unauthenticated.to_bytes();
+        assert!(matches!(result.err(), Some(Error::Unauthenticated)));
     }
 
     #[test]
