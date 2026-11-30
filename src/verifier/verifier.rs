@@ -225,6 +225,14 @@ mod tests {
     }
 
     #[test]
+    fn issue_rejects_oversized_nonce() {
+        let verifier = Verifier::new(CONTEXT, &KEY, TTL, params());
+
+        let result = verifier.issue(&[0u8; 65], None);
+        assert!(matches!(result.err(), Some(Error::ChallengeNonce)));
+    }
+
+    #[test]
     fn verify_verifies_proof() {
         let verifier = Verifier::new(CONTEXT, &KEY, TTL, params());
         let claims = claims();
@@ -277,6 +285,20 @@ mod tests {
         let proof = Proof::new(&challenge, &claims(), counter_at(expires_at));
         let result = verifier.verify(&proof, Some(&store));
         assert!(matches!(result.err(), Some(Error::Expired)));
+    }
+
+    #[test]
+    fn verify_rejects_missing_claims() {
+        let verifier = Verifier::new(CONTEXT, &KEY, TTL, params());
+
+        // The claims set has no "nbf" claim
+        let challenge = verifier
+            .issue(NONCE, Some(&["nbf"]))
+            .expect("nonce below 64 bytes");
+        let proof = Proof::new(&challenge, &claims(), counter_at(unix_now()));
+
+        let result = verifier.verify(&proof, None);
+        assert!(matches!(result.err(), Some(Error::MissingClaims)));
     }
 
     #[test]
