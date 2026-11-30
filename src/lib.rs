@@ -202,6 +202,20 @@ mod tests {
     }
 
     #[test]
+    fn prover_rejects_expired_challenge() {
+        let pbcp = Pbcp::new(CONTEXT, params());
+        let challenge = Challenge::new(
+            Ulid::generate(),
+            1786558105,
+            NONCE,
+            TvParams::default(),
+        );
+
+        let result = pbcp.prover(&challenge);
+        assert!(matches!(result.err(), Some(PbcpError::Expired)));
+    }
+
+    #[test]
     fn prover_accepts_challenge_at_limits() {
         let pbcp = Pbcp::new(CONTEXT, params());
         let challenge = pbcp
