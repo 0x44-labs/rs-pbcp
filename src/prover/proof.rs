@@ -1,12 +1,11 @@
 use num_traits::{FromBytes, ToBytes};
 use serde::{Deserialize, Serialize};
-use ulid::Ulid;
 #[cfg(feature = "zeroize")]
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use crate::common::{Claims, Counter, Wire, b64url_vec};
 use crate::errors::PbcpError;
-use crate::verifier::{Challenge, ChallengeWire};
+use crate::verifier::Challenge;
 
 /// Response to a [Challenge].
 ///
@@ -29,15 +28,20 @@ impl Proof {
         }
     }
 
-    /// Serialise this [Proof] to CBOR bytes, omitting parameters that have
-    /// their default values.
+    /// Serialise this [Proof] to CBOR bytes.
+    ///
+    /// Returns an error if the challenge has not been authenticated or
+    /// serialisation fails.
     pub fn to_bytes(&self) -> Result<Vec<u8>, PbcpError> {
         let mut buf = Vec::new();
         ciborium::into_writer(&ProofWire::try_from(self)?, &mut buf)?;
         Ok(buf)
     }
 
-    /// Parse a [Proof] from CBOR bytes, using defaults for omitted parameters.
+    /// Parse a [Proof] from CBOR bytes.
+    ///
+    /// Returns an error if CBOR deserialisation fails, the challenge or claims
+    /// cannot be parsed, or the nonce is not 16 bytes.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, PbcpError> {
         let mut scratch_buffer = vec![0u8; bytes.len().max(1)];
         let result = ciborium::from_reader_with_buffer::<ProofWire, _>(
@@ -71,17 +75,7 @@ impl TryFrom<ProofWire> for Proof {
     type Error = PbcpError;
 
     fn try_from(value: ProofWire) -> Result<Self, Self::Error> {
-        let challenge_wire = ChallengeWire {
-            id: value.id,
-            expires_at: value.expires_at,
-            nonce: value.challenge.clone(),
-            m_cost: value.m_cost,
-            t_cost: value.t_cost,
-            e_cost: value.e_cost,
-            n_cost: value.n_cost,
-            auth_tag: value.auth_tag.clone(),
-        };
-        let challenge = Challenge::try_from(challenge_wire)?;
+        let challenge = Challenge::from_bytes(&value.challenge)?;
         let claims = Claims::from_bytes(&value.claims)?;
 
         let mut nonce: [u8; 16] = value
@@ -124,24 +118,12 @@ impl ZeroizeOnDrop for Proof {}
 #[cfg_attr(test, derive(Debug, PartialEq, Eq))]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ProofWire {
-    pub(crate) id: Ulid,
-    pub(crate) expires_at: u64,
-    #[serde(with = "b64url_vec")]
-    pub(crate) claims: Vec<u8>,
     #[serde(with = "b64url_vec")]
     pub(crate) challenge: Vec<u8>,
     #[serde(with = "b64url_vec")]
-    pub(crate) nonce: Vec<u8>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) m_cost: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) t_cost: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) e_cost: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) n_cost: Option<u32>,
+    pub(crate) claims: Vec<u8>,
     #[serde(with = "b64url_vec")]
-    pub(crate) auth_tag: Vec<u8>,
+    pub(crate) nonce: Vec<u8>,
 }
 
 impl Wire for ProofWire {}
@@ -150,7 +132,7 @@ impl TryFrom<&Proof> for ProofWire {
     type Error = PbcpError;
 
     fn try_from(value: &Proof) -> Result<Self, Self::Error> {
-        let challenge_wire = ChallengeWire::from(&value.challenge);
+        let challenge = value.challenge.to_bytes()?;
         let claims = value.claims.to_bytes()?;
 
         let mut nonce_bytes = value.nonce.to_le_bytes();
@@ -160,16 +142,9 @@ impl TryFrom<&Proof> for ProofWire {
         nonce_bytes.zeroize();
 
         Ok(Self {
-            id: challenge_wire.id,
-            expires_at: challenge_wire.expires_at,
-            challenge: challenge_wire.nonce.to_vec(),
+            challenge,
             claims,
             nonce,
-            m_cost: challenge_wire.m_cost,
-            t_cost: challenge_wire.t_cost,
-            e_cost: challenge_wire.e_cost,
-            n_cost: challenge_wire.n_cost,
-            auth_tag: challenge_wire.auth_tag,
         })
     }
 }
@@ -195,10 +170,13 @@ impl ZeroizeOnDrop for ProofWire {}
 #[cfg(test)]
 mod tests {
     use traversev::Params;
+    use ulid::Ulid;
 
     use crate::common::unix_now;
 
     use super::*;
+
+    const KEY: [u8; 32] = [0u8; 32];
 
     fn challenge() -> Challenge {
         Challenge::new(
@@ -206,8 +184,9 @@ mod tests {
             unix_now() + 300,
             b"This is a challenge nonce",
             Params::new(8, 2, 2, 12).expect("valid parameters"),
-            [0u8; 16],
         )
+        .authenticate(&KEY)
+        .expect("valid Challenge authenticates")
     }
 
     fn claims() -> Claims {

@@ -16,7 +16,10 @@
 //!
 //!     let challenge = pbcp
 //!         .verifier(&key, ttl)
-//!         .issue(b"This is a challenge nonce".as_ref())
+//!         .issue(
+//!             b"This is a challenge nonce".as_ref(),
+//!             Some(&["iss", "sub", "aud", "iat", "exp"]),
+//!         )
 //!         .expect("nonce below 64 bytes");
 //!
 //!     // Build JWT-style claims
@@ -100,8 +103,8 @@ impl Pbcp {
 
     /// Create a new [Prover] for the given [Challenge].
     ///
-    /// Returns an error if the challenge parameters exceed those of this
-    /// context.
+    /// Returns an error if the challenge has expired or its parameters exceed
+    /// those of this context.
     pub fn prover(&self, challenge: &Challenge) -> Result<Prover, PbcpError> {
         let limit = self.params;
         let requested = challenge.params();
@@ -164,7 +167,11 @@ mod tests {
         let verifier = pbcp.verifier(&KEY, TTL);
 
         let prover = pbcp
-            .prover(&verifier.issue(NONCE).expect("nonce below 64 bytes"))
+            .prover(
+                &verifier
+                    .issue(NONCE, Some(&["iss", "sub", "aud", "iat", "exp"]))
+                    .expect("nonce below 64 bytes"),
+            )
             .expect("challenge is within limits");
         assert_eq!(prover.challenge().nonce(), NONCE);
     }
@@ -175,7 +182,11 @@ mod tests {
         let verifier = pbcp.verifier(&KEY, TTL);
 
         let prover = pbcp
-            .prover(&verifier.issue(NONCE).expect("nonce below 64 bytes"))
+            .prover(
+                &verifier
+                    .issue(NONCE, Some(&["iss", "sub", "aud", "iat", "exp"]))
+                    .expect("nonce below 64 bytes"),
+            )
             .expect("challenge is within limits");
 
         let claims = claims();
@@ -191,11 +202,25 @@ mod tests {
     }
 
     #[test]
+    fn prover_rejects_expired_challenge() {
+        let pbcp = Pbcp::new(CONTEXT, params());
+        let challenge = Challenge::new(
+            Ulid::generate(),
+            1786558105,
+            NONCE,
+            TvParams::default(),
+        );
+
+        let result = pbcp.prover(&challenge);
+        assert!(matches!(result.err(), Some(PbcpError::Expired)));
+    }
+
+    #[test]
     fn prover_accepts_challenge_at_limits() {
         let pbcp = Pbcp::new(CONTEXT, params());
         let challenge = pbcp
             .verifier(&KEY, TTL)
-            .issue(NONCE)
+            .issue(NONCE, Some(&["iss", "sub", "aud", "iat", "exp"]))
             .expect("nonce below 64 bytes");
 
         let result = pbcp.prover(&challenge);
@@ -216,7 +241,6 @@ mod tests {
                 unix_now() + TTL,
                 NONCE,
                 params,
-                [0u8; 16],
             );
 
             let result = pbcp.prover(&challenge);

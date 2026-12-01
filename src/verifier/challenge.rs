@@ -1,52 +1,119 @@
+use std::collections::BTreeSet;
+
+use blake3::Hasher;
 use http::{Uri, uri::Authority};
 use serde::{Deserialize, Serialize};
+use subtle::ConstantTimeEq;
 use traversev::Params;
 use ulid::Ulid;
+#[cfg(feature = "zeroize")]
+use zeroize::Zeroize;
 
-use crate::common::{Wire, b64url_vec};
+use crate::common::{Claims, Wire, b64url_vec, claim_names};
 use crate::errors::PbcpError;
 
 const URI_SCHEME: &str = "pbcp";
 
 /// A [verifier](crate::verifier::Verifier)-issued challenge.
 ///
-/// Carries a unique identifier, expiration, nonce value, and parameters, all
-/// bound to the issuer by an authentication tag.
+/// Carries a unique identifier, expiration, nonce value, required claim names,
+/// and parameters. Authentication attaches a tag, computed with a key, that
+/// covers these fields.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Challenge {
     id: Ulid,
     expires_at: u64,
     nonce: Vec<u8>,
+    required_claims: BTreeSet<String>,
     params: Params,
-    auth_tag: [u8; 16],
+    auth_tag: Option<[u8; 16]>,
 }
 
 impl Challenge {
     /// Create a new [Challenge] with the given challenge identifier, time
-    /// of expiration, nonce, TraverseV parameters, and authentication tag.
+    /// of expiration, nonce, and TraverseV parameters.
+    ///
+    /// A new challenge has no required claims and is unauthenticated. It must
+    /// be authenticated before it can be serialised.
     pub fn new(
         id: Ulid,
         expires_at: u64,
         nonce: &[u8],
         params: Params,
-        auth_tag: [u8; 16],
     ) -> Self {
         Self {
             id,
             expires_at,
             nonce: nonce.to_vec(),
+            required_claims: BTreeSet::new(),
             params,
-            auth_tag,
+            auth_tag: None,
         }
     }
 
-    /// Serialise this [Challenge] to a `pbcp://` URI for the given authority,
-    /// omitting parameters that have their default values.
+    /// Set the claims that must be present in any claims set proven for this
+    /// [Challenge], replacing any previously required claims. Claim names are
+    /// unique, so duplicates collapse.
+    ///
+    /// This does not recompute the authentication tag, so call it before
+    /// [authenticate](Self::authenticate). Changing the required claims of an
+    /// authenticated challenge invalidates its tag.
+    pub fn with_required_claims<I, S>(mut self, names: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.required_claims = names.into_iter().map(Into::into).collect();
+        self
+    }
+
+    /// Returns whether the given [Claims] contain every required claim.
+    pub fn is_satisfied_by(&self, claims: &Claims) -> bool {
+        self.required_claims
+            .iter()
+            .all(|name| claims.claim(name).is_some())
+    }
+
+    /// Compute the authentication tag of this [Challenge] with the given key,
+    /// returning the challenge with the tag set. Any existing tag is replaced.
+    ///
+    /// Returns an error if CBOR serialisation fails.
+    pub fn authenticate(mut self, key: &[u8; 32]) -> Result<Self, PbcpError> {
+        self.auth_tag = Some(self.compute_auth_tag(key)?);
+        Ok(self)
+    }
+
+    /// Returns whether the authentication tag of this [Challenge] was computed
+    /// with the given key. A challenge without a tag is never authentic.
+    ///
+    /// Returns an error if CBOR serialisation fails.
+    pub fn is_authentic(&self, key: &[u8; 32]) -> Result<bool, PbcpError> {
+        let Some(tag) = self.auth_tag else {
+            return Ok(false);
+        };
+
+        let mut expected = self.compute_auth_tag(key)?;
+        let authentic = expected.ct_eq(&tag);
+
+        #[cfg(feature = "zeroize")]
+        expected.zeroize();
+
+        Ok(bool::from(authentic))
+    }
+
+    /// Serialise this [Challenge] to a `pbcp://` URI for the given authority.
+    ///
+    /// Returns an error if the challenge has not been authenticated, the
+    /// authority is invalid, or the URI cannot be constructed.
     pub fn to_uri<T>(&self, auth: T) -> Result<Uri, PbcpError>
     where
         T: TryInto<Authority>,
         <T as TryInto<Authority>>::Error: Into<http::Error>,
     {
+        if self.auth_tag.is_none() {
+            return Err(PbcpError::Unauthenticated);
+        }
+
         let wire = ChallengeWire::from(self);
 
         let p_and_q = wire.path_and_query()?;
@@ -59,8 +126,11 @@ impl Challenge {
         Ok(uri)
     }
 
-    /// Parse a [Challenge] from a `pbcp://` URI, using defaults for omitted
-    /// parameters.
+    /// Parse a [Challenge] from a `pbcp://` URI.
+    ///
+    /// Returns an error if the URI has the wrong scheme or no query, the query
+    /// cannot be deserialised, the parameters are invalid, or the
+    /// authentication tag is not 16 bytes.
     pub fn from_uri(uri: &Uri) -> Result<Self, PbcpError> {
         if uri.scheme_str() != Some(URI_SCHEME) {
             return Err(PbcpError::UriParse);
@@ -74,16 +144,22 @@ impl Challenge {
         Challenge::try_from(wire)
     }
 
-    /// Serialise this [Challenge] to CBOR bytes, omitting parameters that have
-    /// their default values.
+    /// Serialise this [Challenge] to CBOR bytes.
+    ///
+    /// Returns an error if the challenge has not been authenticated or CBOR
+    /// serialisation fails.
     pub fn to_bytes(&self) -> Result<Vec<u8>, PbcpError> {
-        let mut buf = Vec::new();
-        ciborium::into_writer(&ChallengeWire::from(self), &mut buf)?;
-        Ok(buf)
+        if self.auth_tag.is_none() {
+            return Err(PbcpError::Unauthenticated);
+        }
+
+        self.encode(true)
     }
 
-    /// Parse a [Challenge] from CBOR bytes, using defaults for omitted
-    /// parameters.
+    /// Parse a [Challenge] from CBOR bytes.
+    ///
+    /// Returns an error if CBOR deserialisation fails, the parameters are
+    /// invalid, or the authentication tag is not 16 bytes.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, PbcpError> {
         let wire: ChallengeWire = ciborium::from_reader(bytes)?;
         Challenge::try_from(wire)
@@ -104,14 +180,51 @@ impl Challenge {
         &self.nonce
     }
 
+    /// Returns a reference to the claims required by this challenge.
+    pub const fn required_claims(&self) -> &BTreeSet<String> {
+        &self.required_claims
+    }
+
     /// Returns the parameters.
     pub const fn params(&self) -> Params {
         self.params
     }
 
-    /// Returns the authentication tag.
-    pub const fn auth_tag(&self) -> [u8; 16] {
+    /// Returns the authentication tag, if the challenge has been
+    /// authenticated.
+    pub const fn auth_tag(&self) -> Option<[u8; 16]> {
         self.auth_tag
+    }
+
+    fn compute_auth_tag(&self, key: &[u8; 32]) -> Result<[u8; 16], PbcpError> {
+        let mut input = self.encode(false)?;
+
+        let mut hasher = Hasher::new_keyed(key);
+        hasher.update(&input);
+
+        let mut reader = hasher.finalize_xof();
+        let mut auth_tag = [0u8; 16];
+        reader.fill(&mut auth_tag);
+
+        #[cfg(feature = "zeroize")]
+        {
+            input.zeroize();
+            hasher.zeroize();
+            reader.zeroize();
+        }
+
+        Ok(auth_tag)
+    }
+
+    fn encode(&self, authenticated: bool) -> Result<Vec<u8>, PbcpError> {
+        let mut wire = ChallengeWire::from(self);
+        if !authenticated {
+            wire.auth_tag.clear();
+        }
+
+        let mut buf = Vec::new();
+        ciborium::into_writer(&wire, &mut buf)?;
+        Ok(buf)
     }
 }
 
@@ -119,26 +232,22 @@ impl TryFrom<ChallengeWire> for Challenge {
     type Error = PbcpError;
 
     fn try_from(value: ChallengeWire) -> Result<Self, Self::Error> {
-        let params = Params::new(
-            value.m_cost.unwrap_or(traversev::Params::DEFAULT_M),
-            value.t_cost.unwrap_or(traversev::Params::DEFAULT_T),
-            value.e_cost.unwrap_or(traversev::Params::DEFAULT_E),
-            value.n_cost.unwrap_or(traversev::Params::DEFAULT_N),
-        )
-        .map_err(Self::Error::Params)?;
+        let required_claims = value.required_claims.clone();
 
-        let auth_tag: [u8; 16] = value
-            .auth_tag
-            .clone()
-            .try_into()
+        let params =
+            Params::new(value.m_cost, value.t_cost, value.e_cost, value.n_cost)
+                .map_err(Self::Error::Params)?;
+
+        let auth_tag = <[u8; 16]>::try_from(value.auth_tag.as_slice())
             .map_err(|_| Self::Error::AuthTag)?;
 
         Ok(Challenge {
             id: value.id,
             expires_at: value.expires_at,
             nonce: value.nonce.clone(),
+            required_claims,
             params,
-            auth_tag,
+            auth_tag: Some(auth_tag),
         })
     }
 }
@@ -146,21 +255,27 @@ impl TryFrom<ChallengeWire> for Challenge {
 #[derive(Clone, Serialize, Deserialize)]
 #[cfg_attr(test, derive(Debug, PartialEq, Eq))]
 #[serde(deny_unknown_fields)]
-pub(crate) struct ChallengeWire {
-    pub(crate) id: Ulid,
-    pub(crate) expires_at: u64,
+struct ChallengeWire {
+    id: Ulid,
+    expires_at: u64,
     #[serde(with = "b64url_vec")]
-    pub(crate) nonce: Vec<u8>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) m_cost: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) t_cost: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) e_cost: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) n_cost: Option<u32>,
-    #[serde(with = "b64url_vec")]
-    pub(crate) auth_tag: Vec<u8>,
+    nonce: Vec<u8>,
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeSet::is_empty",
+        with = "claim_names"
+    )]
+    required_claims: BTreeSet<String>,
+    m_cost: u32,
+    t_cost: u32,
+    e_cost: u32,
+    n_cost: u32,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        with = "b64url_vec"
+    )]
+    auth_tag: Vec<u8>,
 }
 
 impl Wire for ChallengeWire {}
@@ -171,17 +286,17 @@ impl From<&Challenge> for ChallengeWire {
             id: value.id,
             expires_at: value.expires_at,
             nonce: value.nonce.clone(),
-            m_cost: non_default(value.params.m_cost(), Params::DEFAULT_M),
-            t_cost: non_default(value.params.t_cost(), Params::DEFAULT_T),
-            e_cost: non_default(value.params.e_cost(), Params::DEFAULT_E),
-            n_cost: non_default(value.params.n_cost(), Params::DEFAULT_N),
-            auth_tag: value.auth_tag.to_vec(),
+            required_claims: value.required_claims.clone(),
+            m_cost: value.params.m_cost(),
+            t_cost: value.params.t_cost(),
+            e_cost: value.params.e_cost(),
+            n_cost: value.params.n_cost(),
+            auth_tag: value
+                .auth_tag
+                .map(|tag| tag.to_vec())
+                .unwrap_or_default(),
         }
     }
-}
-
-fn non_default<T: PartialEq>(value: T, default: T) -> Option<T> {
-    (value != default).then_some(value)
 }
 
 #[cfg(test)]
@@ -193,26 +308,40 @@ mod tests {
 
     type Error = PbcpError;
 
+    const KEY: [u8; 32] = [0u8; 32];
     const TIME: u64 = 1786558105;
     const TTL: u64 = 300;
     const NONCE: &[u8] = b"This is a challenge nonce";
 
     fn challenge(id: Ulid, params: Params) -> Challenge {
-        Challenge::new(
-            id,
-            TIME + 300,
-            b"This is a challenge nonce",
-            params,
-            [0u8; 16],
-        )
+        Challenge::new(id, TIME + 300, b"This is a challenge nonce", params)
     }
 
-    fn challenge_query() -> String {
+    fn claims() -> Claims {
+        Claims::builder()
+            .claim("iss", "https://humanity.example")
+            .claim("sub", "Homo sapiens")
+            .claim("aud", "https://humans-only.example")
+            .claim("iat", 1786554930)
+            .claim("exp", 1786561137)
+            .build()
+    }
+
+    fn challenge_query(
+        m_cost: u32,
+        t_cost: u32,
+        e_cost: u32,
+        n_cost: u32,
+    ) -> String {
         format!(
-            "id={}&expires_at={}&nonce={}&auth_tag={}",
+            "id={}&expires_at={}&nonce={}&m_cost={}&t_cost={}&e_cost={}&n_cost={}&auth_tag={}",
             Ulid::generate(),
             TIME + TTL,
             URL_SAFE_NO_PAD.encode(NONCE),
+            m_cost,
+            t_cost,
+            e_cost,
+            n_cost,
             URL_SAFE_NO_PAD.encode([0u8; 16])
         )
     }
@@ -224,17 +353,93 @@ mod tests {
     }
 
     #[test]
+    fn required_claims_satisfied_by_claims() {
+        let challenge = challenge(Ulid::generate(), Params::default())
+            .with_required_claims(["iss", "sub", "aud", "iat", "exp"]);
+        let claims = claims();
+
+        let satisfied = challenge.is_satisfied_by(&claims);
+        assert!(satisfied);
+    }
+
+    #[test]
+    fn required_claims_unsatisfied_by_missing_claim() {
+        let challenge = challenge(Ulid::generate(), Params::default())
+            .with_required_claims(["iss", "nbf"]);
+        let claims = claims();
+
+        let satisfied = challenge.is_satisfied_by(&claims);
+        assert!(!satisfied);
+    }
+
+    #[test]
+    fn authenticate_produces_authentic_challenge() {
+        let challenge = challenge(Ulid::generate(), Params::default())
+            .authenticate(&KEY)
+            .expect("valid Challenge authenticates");
+
+        let authentic = challenge
+            .is_authentic(&KEY)
+            .expect("valid Challenge can be checked for authenticity");
+        assert!(challenge.auth_tag().is_some());
+        assert!(authentic);
+    }
+
+    #[test]
+    fn is_authentic_rejects_missing_tag() {
+        let unauthenticated = challenge(Ulid::generate(), Params::default());
+
+        let missing_tag = unauthenticated
+            .is_authentic(&KEY)
+            .expect("valid Challenge serialises to CBOR bytes");
+        assert!(!missing_tag);
+    }
+
+    #[test]
+    fn is_authentic_rejects_wrong_key() {
+        let authenticated = challenge(Ulid::generate(), Params::default())
+            .authenticate(&KEY)
+            .expect("valid Challenge authenticates");
+
+        let wrong_key = authenticated
+            .is_authentic(&[1u8; 32])
+            .expect("valid Challenge serialises to CBOR bytes");
+        assert!(!wrong_key);
+    }
+
+    #[test]
+    fn is_authentic_rejects_modified_challenge() {
+        let modified = challenge(Ulid::generate(), Params::default())
+            .authenticate(&KEY)
+            .expect("valid Challenge authenticates")
+            .with_required_claims(["iss"]);
+
+        let authentic = modified
+            .is_authentic(&KEY)
+            .expect("valid Challenge serialises to CBOR bytes");
+        assert!(!authentic);
+    }
+
+    #[test]
     fn uri_round_trip() {
         let default_params = Params::default();
         let custom_params = Params::new(16 * 1024, 2, 4, 12)
             .expect("valid parameters for TraverseV");
 
         for params in [default_params, custom_params] {
-            let original = challenge(Ulid::generate(), params);
+            let original = challenge(Ulid::generate(), params)
+                .with_required_claims(["iss", "sub", "aud", "iat", "exp"])
+                .authenticate(&KEY)
+                .expect("valid Challenge authenticates");
             let auth = Authority::from_static("example.com:3000");
             let uri = original
                 .to_uri(auth)
                 .expect("valid Challenge serialises to URI");
+            assert!(
+                uri.query()
+                    .expect("URI has query")
+                    .contains("required_claims=aud%2Cexp%2Ciat%2Ciss%2Csub")
+            );
 
             let reconstructed = Challenge::from_uri(&uri)
                 .expect("valid URI parses to Challenge");
@@ -243,16 +448,48 @@ mod tests {
     }
 
     #[test]
+    fn to_uri_rejects_unauthenticated() {
+        let unauthenticated = challenge(Ulid::generate(), Params::default());
+        let auth = Authority::from_static("example.com:3000");
+        let result = unauthenticated.to_uri(auth);
+        assert!(matches!(result.err(), Some(Error::Unauthenticated)));
+    }
+
+    #[test]
+    fn from_uri_rejects_wrong_scheme() {
+        let uri = "https://example.com:3000/?expires_at=1786558105"
+            .parse::<Uri>()
+            .expect("valid URI");
+        let result = Challenge::from_uri(&uri);
+        assert!(matches!(result.err(), Some(Error::UriParse)));
+    }
+
+    #[test]
+    fn from_uri_rejects_missing_query() {
+        let uri = "pbcp://example.com:3000".parse::<Uri>().expect("valid URI");
+        let result = Challenge::from_uri(&uri);
+        assert!(matches!(result.err(), Some(Error::UriParse)));
+    }
+
+    #[test]
     fn from_uri_rejects_missing_field() {
-        let uri = parse_uri("challenge", "start=1");
+        let uri = parse_uri("example.com:3000", "expires_at=1786558105");
         let result = Challenge::from_uri(&uri);
         assert!(matches!(result.err(), Some(Error::QueryString(_))));
     }
 
     #[test]
     fn from_uri_rejects_invalid_params() {
-        let uri =
-            parse_uri("challenge", &format!("{}&m_cost=1", challenge_query()));
+        let default_params = Params::default();
+        let uri = parse_uri(
+            "example.com:3000",
+            &challenge_query(
+                1, // m_cost of 1 is too low
+                default_params.t_cost(),
+                default_params.e_cost(),
+                default_params.n_cost(),
+            ),
+        );
         let result = Challenge::from_uri(&uri);
         assert!(matches!(result.err(), Some(Error::Params(_))));
     }
@@ -261,7 +498,10 @@ mod tests {
     fn cbor_bytes_round_trip() {
         let params = Params::new(8, 2, 2, 12).expect("valid parameters");
 
-        let original = challenge(Ulid::generate(), params);
+        let original = challenge(Ulid::generate(), params)
+            .with_required_claims(["iss", "sub", "aud", "iat", "exp"])
+            .authenticate(&KEY)
+            .expect("valid Challenge authenticates");
         let bytes = original
             .to_bytes()
             .expect("valid Challenge serialises to CBOR bytes");
@@ -272,15 +512,26 @@ mod tests {
     }
 
     #[test]
+    fn to_bytes_rejects_unauthenticated() {
+        let unauthenticated = challenge(Ulid::generate(), Params::default());
+        let result = unauthenticated.to_bytes();
+        assert!(matches!(result.err(), Some(Error::Unauthenticated)));
+    }
+
+    #[test]
     fn accessors_return_their_own_field() {
         let id = Ulid::generate();
         let params = Params::default();
-        let challenge = challenge(id, params);
+        let challenge = challenge(id, params).with_required_claims(["iss"]);
 
         assert_eq!(challenge.id(), id);
         assert_eq!(challenge.expires_at(), TIME + TTL);
         assert_eq!(challenge.nonce(), &NONCE.to_vec());
+        assert_eq!(
+            challenge.required_claims(),
+            &BTreeSet::from(["iss".to_owned()])
+        );
         assert_eq!(challenge.params(), params);
-        assert_eq!(challenge.auth_tag(), [0u8; 16]);
+        assert_eq!(challenge.auth_tag(), None);
     }
 }

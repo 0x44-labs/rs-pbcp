@@ -21,6 +21,9 @@ pub enum PbcpError {
     /// JSON serialisation/deserialisation failed.
     Json(serde_json::Error),
 
+    /// Required claims missing.
+    MissingClaims,
+
     /// Invalid TraverseV parameters.
     Params(traversev::TraverseVErr),
 
@@ -42,6 +45,9 @@ pub enum PbcpError {
     /// Challenge exceeded configured costs.
     TooCostly,
 
+    /// Challenge not authenticated.
+    Unauthenticated,
+
     /// Failed to build URI.
     UriBuilder(http::Error),
 
@@ -61,6 +67,7 @@ impl std::fmt::Display for PbcpError {
             Self::ChallengeNonce => "cannot exceed 64 bytes",
             Self::Expired => "challenge expired",
             Self::Json(e) => return core::fmt::Display::fmt(e, f),
+            Self::MissingClaims => "required claims missing",
             Self::Params(e) => return core::fmt::Display::fmt(e, f),
             Self::PathAndQuery(e) => return core::fmt::Display::fmt(e, f),
             Self::ProofNonce => "expected exactly 16 bytes",
@@ -68,6 +75,7 @@ impl std::fmt::Display for PbcpError {
             Self::Replayed => "proof already submitted for challenge",
             Self::StoreFail(e) => return core::fmt::Display::fmt(e, f),
             Self::TooCostly => "challenge exceeded configured costs",
+            Self::Unauthenticated => "challenge not authenticated",
             Self::UriBuilder(e) => return core::fmt::Display::fmt(e, f),
             Self::UriParse => "parsed uri invalid for pbcp",
             Self::WrongChallenge => "proof submitted to wrong challenge",
@@ -155,6 +163,7 @@ mod tests {
             PbcpError::ChallengeNonce => "cannot exceed 64 bytes",
             PbcpError::Expired => "challenge expired",
             PbcpError::Json(e) => e.to_string().leak(),
+            PbcpError::MissingClaims => "required claims missing",
             PbcpError::Params(e) => e.to_string().leak(),
             PbcpError::PathAndQuery(e) => e.to_string().leak(),
             PbcpError::ProofNonce => "expected exactly 16 bytes",
@@ -162,6 +171,7 @@ mod tests {
             PbcpError::Replayed => "proof already submitted for challenge",
             PbcpError::StoreFail(e) => e.to_string().leak(),
             PbcpError::TooCostly => "challenge exceeded configured costs",
+            PbcpError::Unauthenticated => "challenge not authenticated",
             PbcpError::UriBuilder(e) => e.to_string().leak(),
             PbcpError::UriParse => "parsed uri invalid for pbcp",
             PbcpError::WrongChallenge => "proof submitted to wrong challenge",
@@ -221,6 +231,7 @@ mod tests {
             (PbcpError::ChallengeNonce, "ChallengeNonce"),
             (PbcpError::Expired, "Expired"),
             (json(), "Json"),
+            (PbcpError::MissingClaims, "MissingClaims"),
             (params(), "Params"),
             (path_and_query(), "PathAndQuery"),
             (PbcpError::ProofNonce, "ProofNonce"),
@@ -228,6 +239,7 @@ mod tests {
             (PbcpError::Replayed, "Replayed"),
             (store_fail(), "StoreFail"),
             (PbcpError::TooCostly, "TooCostly"),
+            (PbcpError::Unauthenticated, "Unauthenticated"),
             (uri_builder(), "UriBuilder"),
             (PbcpError::UriParse, "UriParse"),
             (PbcpError::WrongChallenge, "WrongChallenge"),

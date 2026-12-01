@@ -36,11 +36,18 @@ impl Prover {
     /// Mine a [Proof] over the given [Claims] for the challenge this [Prover]
     /// was constructed from.
     ///
+    /// Returns an error if the challenge has expired, the claims set lacks a
+    /// required claim, or the claims cannot be serialised.
+    ///
     /// Mining searches until a satisfying nonce is found, so runtime is
     /// unbounded at high difficulties.
     pub fn prove(&self, claims: &Claims) -> Result<Proof, PbcpError> {
         if unix_now() > self.challenge.expires_at() {
             return Err(PbcpError::Expired);
+        }
+
+        if !self.challenge.is_satisfied_by(claims) {
+            return Err(PbcpError::MissingClaims);
         }
 
         let mut input = claims.to_bytes()?;
@@ -74,13 +81,12 @@ mod tests {
 
     const CONTEXT: &str = "This is a context string";
 
-    fn challenge() -> Challenge {
+    fn challenge(expires_at: u64) -> Challenge {
         Challenge::new(
             Ulid::generate(),
-            unix_now() + 300,
+            expires_at,
             b"This is a challenge nonce",
             Params::new(8, 2, 2, 12).expect("valid parameters"),
-            [0u8; 16],
         )
     }
 
@@ -96,16 +102,31 @@ mod tests {
 
     #[test]
     fn prove_mines_proof() {
-        let prover = Prover::new(CONTEXT, &challenge());
-        let claims = claims();
-
-        let result = prover.prove(&claims);
+        let prover = Prover::new(CONTEXT, &challenge(unix_now() + 300));
+        let result = prover.prove(&claims());
         assert!(result.is_ok());
     }
 
     #[test]
+    fn prove_rejects_expired_challenge() {
+        let prover = Prover::new(CONTEXT, &challenge(1786558105));
+        let result = prover.prove(&claims());
+        assert!(matches!(result.err(), Some(PbcpError::Expired)));
+    }
+
+    #[test]
+    fn prove_rejects_missing_required_claims() {
+        let challenge =
+            challenge(unix_now() + 300).with_required_claims(["nbf"]);
+        let prover = Prover::new(CONTEXT, &challenge);
+
+        let result = prover.prove(&claims());
+        assert!(matches!(result.err(), Some(PbcpError::MissingClaims)));
+    }
+
+    #[test]
     fn challenge_returns_challenge() {
-        let challenge = challenge();
+        let challenge = challenge(unix_now() + 300);
         let prover = Prover::new(CONTEXT, &challenge);
 
         assert_eq!(prover.challenge(), &challenge);
