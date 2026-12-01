@@ -35,6 +35,13 @@ impl Verifier {
     }
 
     /// Issue a [Challenge] over the given nonce.
+    ///
+    /// Any claims named must be present in the claims set proven for the
+    /// issued challenge. Passing `None` requires no claims. Claim names are
+    /// unique, so duplicates collapse.
+    ///
+    /// Returns an error if the nonce exceeds 64 bytes or the challenge cannot
+    /// be serialised for authentication.
     pub fn issue(
         &self,
         nonce: &[u8],
@@ -55,9 +62,10 @@ impl Verifier {
     /// Verify a [Proof] against this verifier's challenge, returning
     /// whether its nonce is a valid proof over its claims.
     ///
-    /// Returns an error if the proof belongs to a different challenge, the
-    /// challenge has expired, the proof lacks a required claim, or the
-    /// challenge is already recorded in `store`.
+    /// Returns an error if the challenge is not authentic for this verifier's
+    /// key, the challenge has expired, the nonce is timestamped after that
+    /// expiry, the proof lacks a required claim, serialisation fails, the
+    /// challenge is already recorded in `store`, or the store fails.
     pub fn verify(
         &self,
         proof: &Proof,

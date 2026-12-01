@@ -10,12 +10,12 @@ Pure Rust implementation of a protocol for producing claims whose assertion is b
 
 ## About
 
-Every PBCP exchange consists of two roles. A **Verifier** issues challenges, each with the difficulty level a proof must meet, and verifies the responses it receives. It authenticates each challenge with its own key, so recognising a challenge requires no stored state. A challenge is single-use and expires. A **Prover** responds to challenges by providing a claims set and searching for a nonce value over it that satisfies the challenge's difficulty. The proof is bound to both the challenge and the claims set, and demonstrates the memory and CPU work the challenge demands was performed.
+Every PBCP exchange consists of two roles. A **Verifier** issues challenges, each with the difficulty level a proof must meet and any claims it must include, and verifies the responses it receives. It authenticates each challenge with its own key, so recognising a challenge requires no stored state. A challenge is single-use and expires. A **Prover** responds to challenges by providing a claims set containing every required claim and searching for a nonce value over it that satisfies the challenge's difficulty. The proof is bound to both the challenge and the claims set, and demonstrates the memory and CPU work the challenge demands was performed.
 
 Challenges can be serialised as `pbcp://` URIs that name the authority a proof should be returned to, and carry the challenge itself.
 
 ```txt
-pbcp://<host>:<port>/?id=<id>&expires_at=<time>&nonce=<nonce>&auth_tag=<tag>[&m_cost=<m>][&t_cost=<t>][&e_cost=<e>][&n_cost=<n>]
+pbcp://<host>:<port>/?id=<id>&expires_at=<time>&nonce=<nonce>[&required_claims=<names>]&m_cost=<m>&t_cost=<t>&e_cost=<e>&n_cost=<n>&auth_tag=<tag>
 ```
 
 Byte representations of challenges and proofs are serialised as CBOR bytes, and claims sets as canonical JSON bytes.

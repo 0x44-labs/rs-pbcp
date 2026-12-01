@@ -23,21 +23,29 @@ impl Claims {
     }
 
     /// Serialise these [Claims] to a JSON string.
+    ///
+    /// Returns an error if JSON serialisation fails.
     pub fn to_json(&self) -> Result<String, PbcpError> {
         Ok(serde_json::to_string(self)?)
     }
 
     /// Parse [Claims] from a JSON string.
+    ///
+    /// Returns an error if the string is not a valid JSON object.
     pub fn from_json(json: &str) -> Result<Self, PbcpError> {
         Ok(serde_json::from_str(json)?)
     }
 
     /// Serialise these [Claims] to JSON bytes in canonical form.
+    ///
+    /// Returns an error if JSON serialisation fails.
     pub fn to_bytes(&self) -> Result<Vec<u8>, PbcpError> {
         Ok(serde_json_canonicalizer::to_vec(self)?)
     }
 
     /// Parse [Claims] from JSON-encoded bytes.
+    ///
+    /// Returns an error if the bytes are not a valid JSON object
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, PbcpError> {
         Ok(serde_json::from_slice(bytes)?)
     }

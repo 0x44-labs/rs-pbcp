@@ -103,8 +103,8 @@ impl Pbcp {
 
     /// Create a new [Prover] for the given [Challenge].
     ///
-    /// Returns an error if the challenge parameters exceed those of this
-    /// context.
+    /// Returns an error if the challenge has expired or its parameters exceed
+    /// those of this context.
     pub fn prover(&self, challenge: &Challenge) -> Result<Prover, PbcpError> {
         let limit = self.params;
         let requested = challenge.params();

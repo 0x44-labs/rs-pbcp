@@ -36,6 +36,9 @@ impl Prover {
     /// Mine a [Proof] over the given [Claims] for the challenge this [Prover]
     /// was constructed from.
     ///
+    /// Returns an error if the challenge has expired, the claims set lacks a
+    /// required claim, or the claims cannot be serialised.
+    ///
     /// Mining searches until a satisfying nonce is found, so runtime is
     /// unbounded at high difficulties.
     pub fn prove(&self, claims: &Claims) -> Result<Proof, PbcpError> {

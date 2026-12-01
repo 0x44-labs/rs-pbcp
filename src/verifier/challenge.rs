@@ -16,8 +16,9 @@ const URI_SCHEME: &str = "pbcp";
 
 /// A [verifier](crate::verifier::Verifier)-issued challenge.
 ///
-/// Carries a unique identifier, expiration, nonce value, and parameters, all
-/// bound to the issuer by an authentication tag.
+/// Carries a unique identifier, expiration, nonce value, required claim names,
+/// and parameters. Authentication attaches a tag, computed with a key, that
+/// covers these fields.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Challenge {
     id: Ulid,
@@ -31,6 +32,9 @@ pub struct Challenge {
 impl Challenge {
     /// Create a new [Challenge] with the given challenge identifier, time
     /// of expiration, nonce, and TraverseV parameters.
+    ///
+    /// A new challenge has no required claims and is unauthenticated. It must
+    /// be authenticated before it can be serialised.
     pub fn new(
         id: Ulid,
         expires_at: u64,
@@ -47,8 +51,13 @@ impl Challenge {
         }
     }
 
-    /// Require the named claims to be present in any claims set proven for
-    /// this [Challenge]. Claim names are unique, so duplicates collapse.
+    /// Set the claims that must be present in any claims set proven for this
+    /// [Challenge], replacing any previously required claims. Claim names are
+    /// unique, so duplicates collapse.
+    ///
+    /// This does not recompute the authentication tag, so call it before
+    /// [authenticate](Self::authenticate). Changing the required claims of an
+    /// authenticated challenge invalidates its tag.
     pub fn with_required_claims<I, S>(mut self, names: I) -> Self
     where
         I: IntoIterator<Item = S>,
@@ -65,7 +74,10 @@ impl Challenge {
             .all(|name| claims.claim(name).is_some())
     }
 
-    /// Compute the authentication tag of this [Challenge] with the given key.
+    /// Compute the authentication tag of this [Challenge] with the given key,
+    /// returning the challenge with the tag set. Any existing tag is replaced.
+    ///
+    /// Returns an error if CBOR serialisation fails.
     pub fn authenticate(mut self, key: &[u8; 32]) -> Result<Self, PbcpError> {
         self.auth_tag = Some(self.compute_auth_tag(key)?);
         Ok(self)
@@ -73,6 +85,8 @@ impl Challenge {
 
     /// Returns whether the authentication tag of this [Challenge] was computed
     /// with the given key. A challenge without a tag is never authentic.
+    ///
+    /// Returns an error if CBOR serialisation fails.
     pub fn is_authentic(&self, key: &[u8; 32]) -> Result<bool, PbcpError> {
         let Some(tag) = self.auth_tag else {
             return Ok(false);
@@ -89,7 +103,8 @@ impl Challenge {
 
     /// Serialise this [Challenge] to a `pbcp://` URI for the given authority.
     ///
-    /// Returns an error if the challenge has not been authenticated.
+    /// Returns an error if the challenge has not been authenticated, the
+    /// authority is invalid, or the URI cannot be constructed.
     pub fn to_uri<T>(&self, auth: T) -> Result<Uri, PbcpError>
     where
         T: TryInto<Authority>,
@@ -112,6 +127,10 @@ impl Challenge {
     }
 
     /// Parse a [Challenge] from a `pbcp://` URI.
+    ///
+    /// Returns an error if the URI has the wrong scheme or no query, the query
+    /// cannot be deserialised, the parameters are invalid, or the
+    /// authentication tag is not 16 bytes.
     pub fn from_uri(uri: &Uri) -> Result<Self, PbcpError> {
         if uri.scheme_str() != Some(URI_SCHEME) {
             return Err(PbcpError::UriParse);
@@ -127,7 +146,8 @@ impl Challenge {
 
     /// Serialise this [Challenge] to CBOR bytes.
     ///
-    /// Returns an error if the challenge has not been authenticated.
+    /// Returns an error if the challenge has not been authenticated or CBOR
+    /// serialisation fails.
     pub fn to_bytes(&self) -> Result<Vec<u8>, PbcpError> {
         if self.auth_tag.is_none() {
             return Err(PbcpError::Unauthenticated);
@@ -137,6 +157,9 @@ impl Challenge {
     }
 
     /// Parse a [Challenge] from CBOR bytes.
+    ///
+    /// Returns an error if CBOR deserialisation fails, the parameters are
+    /// invalid, or the authentication tag is not 16 bytes.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, PbcpError> {
         let wire: ChallengeWire = ciborium::from_reader(bytes)?;
         Challenge::try_from(wire)

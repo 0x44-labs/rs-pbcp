@@ -28,15 +28,20 @@ impl Proof {
         }
     }
 
-    /// Serialise this [Proof] to CBOR bytes, omitting parameters that have
-    /// their default values.
+    /// Serialise this [Proof] to CBOR bytes.
+    ///
+    /// Returns an error if the challenge has not been authenticated or
+    /// serialisation fails.
     pub fn to_bytes(&self) -> Result<Vec<u8>, PbcpError> {
         let mut buf = Vec::new();
         ciborium::into_writer(&ProofWire::try_from(self)?, &mut buf)?;
         Ok(buf)
     }
 
-    /// Parse a [Proof] from CBOR bytes, using defaults for omitted parameters.
+    /// Parse a [Proof] from CBOR bytes.
+    ///
+    /// Returns an error if CBOR deserialisation fails, the challenge or claims
+    /// cannot be parsed, or the nonce is not 16 bytes.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, PbcpError> {
         let mut scratch_buffer = vec![0u8; bytes.len().max(1)];
         let result = ciborium::from_reader_with_buffer::<ProofWire, _>(
