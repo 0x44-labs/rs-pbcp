@@ -15,7 +15,7 @@ Every PBCP exchange consists of two roles. A **Verifier** issues challenges, eac
 Challenges can be serialised as `pbcp://` URIs that name the authority a proof should be returned to, and carry the challenge itself.
 
 ```txt
-pbcp://<host>:<port>/?id=<id>&expires_at=<time>&nonce=<nonce>[&required_claims=<names>]&m_cost=<m>&t_cost=<t>&e_cost=<e>&n_cost=<n>&auth_tag=<tag>
+pbcp://<authority>/?id=<id>&expires_at=<time>&nonce=<nonce>[&required_claims=<names>]&m_cost=<m>&t_cost=<t>&e_cost=<e>&n_cost=<n>&auth_tag=<tag>
 ```
 
 Byte representations of challenges and proofs are serialised as CBOR bytes, and claims sets as canonical JSON bytes.
