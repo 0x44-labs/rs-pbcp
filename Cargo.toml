@@ -1,6 +1,6 @@
 [package]
 name = "pbcp"
-version = "0.2.0"
+version = "0.3.0"
 description = """
 A protocol for producing claims whose assertion is backed by proof of
 resources spent.
