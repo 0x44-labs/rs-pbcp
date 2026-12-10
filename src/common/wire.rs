@@ -8,13 +8,22 @@ use zeroize::Zeroize;
 use crate::errors::PbcpError;
 
 pub(crate) trait Wire: Serialize {
-    /// Serialise this value into the path component of a URI.
-    fn path_and_query(&self) -> Result<PathAndQuery, PbcpError>
+    /// Serialise this value into the path and query components of a URI,
+    /// using the given path.
+    ///
+    /// Returns an error if the path is invalid or the result is not a
+    /// valid [path and query](http::uri::PathAndQuery).
+    fn path_and_query(&self, path: &str) -> Result<PathAndQuery, PbcpError>
     where
         Self: Sized,
     {
+        PathAndQuery::try_from(path)
+            .ok()
+            .filter(|v| v.path() == path)
+            .ok_or(PbcpError::UriPath)?;
+
         let mut querystring = serde_qs::to_string(self)?;
-        let mut s = format!("/?{}", querystring);
+        let mut s = format!("{path}?{querystring}");
 
         let p_and_q = PathAndQuery::from_str(&s);
 
@@ -191,11 +200,29 @@ mod tests {
             name: "Human",
         };
 
-        let result = query.path_and_query();
-        assert!(result.is_ok());
+        for (path, expected) in [
+            ("/", "/?id=42&name=Human"),
+            ("/path/to/resource/", "/path/to/resource/?id=42&name=Human"),
+            ("/path/to/resource", "/path/to/resource?id=42&name=Human"),
+        ] {
+            let p_and_q = query
+                .path_and_query(path)
+                .expect("valid path and query serialises");
+            assert_eq!(p_and_q.as_str(), expected);
+        }
+    }
 
-        let p_and_q = result.expect("result is Ok");
-        assert_eq!(p_and_q.as_str(), "/?id=42&name=Human");
+    #[test]
+    fn path_and_query_rejects_invalid_path() {
+        let query = Query {
+            id: 42,
+            name: "Human",
+        };
+
+        for path in ["", "path", "/path?x=1", "/path#fragment"] {
+            let result = query.path_and_query(path);
+            assert!(matches!(result.err(), Some(PbcpError::UriPath)));
+        }
     }
 
     #[test]

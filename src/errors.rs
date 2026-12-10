@@ -51,8 +51,11 @@ pub enum PbcpError {
     /// Failed to build URI.
     UriBuilder(http::Error),
 
-    /// Parsed URI invalid for PBCP.
+    /// Parsed invalid URI.
     UriParse,
+
+    /// Invalid URI path.
+    UriPath,
 
     /// Proof submitted to wrong challenge.
     WrongChallenge,
@@ -77,7 +80,8 @@ impl std::fmt::Display for PbcpError {
             Self::TooCostly => "challenge exceeded configured costs",
             Self::Unauthenticated => "challenge not authenticated",
             Self::UriBuilder(e) => return core::fmt::Display::fmt(e, f),
-            Self::UriParse => "parsed uri invalid for pbcp",
+            Self::UriParse => "parsed invalid URI",
+            Self::UriPath => "invalid URI path",
             Self::WrongChallenge => "proof submitted to wrong challenge",
         };
         f.write_str(msg)
@@ -173,7 +177,8 @@ mod tests {
             PbcpError::TooCostly => "challenge exceeded configured costs",
             PbcpError::Unauthenticated => "challenge not authenticated",
             PbcpError::UriBuilder(e) => e.to_string().leak(),
-            PbcpError::UriParse => "parsed uri invalid for pbcp",
+            PbcpError::UriParse => "parsed invalid URI",
+            PbcpError::UriPath => "invalid URI path",
             PbcpError::WrongChallenge => "proof submitted to wrong challenge",
         }
     }
@@ -242,6 +247,7 @@ mod tests {
             (PbcpError::Unauthenticated, "Unauthenticated"),
             (uri_builder(), "UriBuilder"),
             (PbcpError::UriParse, "UriParse"),
+            (PbcpError::UriPath, "UriPath"),
             (PbcpError::WrongChallenge, "WrongChallenge"),
         ]
     }
