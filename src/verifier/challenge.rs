@@ -101,11 +101,12 @@ impl Challenge {
         Ok(bool::from(authentic))
     }
 
-    /// Serialise this [Challenge] to a `pbcp://` URI for the given authority.
+    /// Serialise this [Challenge] to a `pbcp://` URI for the given authority
+    /// and path. Pass `"/"` for a URI with no path beyond the root.
     ///
     /// Returns an error if the challenge has not been authenticated, the
-    /// authority is invalid, or the URI cannot be constructed.
-    pub fn to_uri<T>(&self, auth: T) -> Result<Uri, PbcpError>
+    /// authority or path is invalid, or the URI cannot be constructed.
+    pub fn to_uri<T>(&self, auth: T, path: &str) -> Result<Uri, PbcpError>
     where
         T: TryInto<Authority>,
         <T as TryInto<Authority>>::Error: Into<http::Error>,
@@ -116,7 +117,7 @@ impl Challenge {
 
         let wire = ChallengeWire::from(self);
 
-        let p_and_q = wire.path_and_query()?;
+        let p_and_q = wire.path_and_query(path)?;
         let uri = Uri::builder()
             .scheme(URI_SCHEME)
             .authority(auth)
@@ -433,7 +434,7 @@ mod tests {
                 .expect("valid Challenge authenticates");
             let auth = Authority::from_static("example.com:3000");
             let uri = original
-                .to_uri(auth)
+                .to_uri(auth, "/")
                 .expect("valid Challenge serialises to URI");
             assert!(
                 uri.query()
@@ -451,7 +452,7 @@ mod tests {
     fn to_uri_rejects_unauthenticated() {
         let unauthenticated = challenge(Ulid::generate(), Params::default());
         let auth = Authority::from_static("example.com:3000");
-        let result = unauthenticated.to_uri(auth);
+        let result = unauthenticated.to_uri(auth, "/");
         assert!(matches!(result.err(), Some(Error::Unauthenticated)));
     }
 
